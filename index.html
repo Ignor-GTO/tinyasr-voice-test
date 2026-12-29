@@ -8,7 +8,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Голосовой ввод</title>
+<title>Голос и текст</title>
+<link rel="icon" href="data:,">
 <style>
   :root { color-scheme: light dark;
     --bg: light-dark(#f4f6f5, #121615); --card: light-dark(#fff, #1b2120); --text: light-dark(#17201e, #e6ecea);
@@ -27,33 +28,95 @@
   #out { flex: 1; min-height: 240px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; font-size: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
   #out:not(.has)::before { content: "Нажмите «Говорить», и текст появится здесь."; color: var(--dim); }
   #draft { color: var(--dim); }
-  #status { min-height: 24px; color: var(--dim); font-size: 14px; }
-  #status.err { color: var(--rec); }
   progress { width: 100%; height: 6px; accent-color: var(--accent); }
+  [role=tablist] { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+  [role=tab] { border: 0; background: none; color: var(--dim); }
+  [role=tab][aria-selected=true] { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+  [role=tabpanel] { flex: 1; display: flex; flex-direction: column; gap: 12px; }
+  .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; }
+  .bar label { display: flex; flex-direction: column; flex: 1 1 140px; min-width: 0; font-size: 14px; color: var(--dim); }
+  .bar select { width: 100%; font-size: 16px; color: var(--text); }
+  .check { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+  .check input { width: 22px; height: 22px; margin: 0; accent-color: var(--accent); flex: none; }
+  .link { min-height: 44px; border: 0; background: none; color: var(--accent); text-decoration: underline; padding: 4px 8px; }
+  .opts { display: flex; flex-wrap: wrap; align-items: center; column-gap: 20px; }
+  .status { min-height: 24px; color: var(--dim); font-size: 14px; }
+  .status.err { color: var(--rec); }
+  .main { min-height: 56px; font-weight: 600; background: var(--accent); color: var(--on-accent); border-color: transparent; }
+  .main.on { background: var(--rec); }
+  textarea { flex: 1; min-height: 200px; width: 100%; resize: vertical; font: inherit; font-size: 18px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+  input[type=range] { width: 100%; min-height: 44px; accent-color: var(--accent); }
+  dialog { width: min(440px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 16px; padding: 20px; background: var(--card); color: var(--text); }
+  dialog::backdrop { background: rgb(0 0 0 / .5); }
+  dialog h2 { font-size: 18px; margin: 0 0 8px; } dialog p { margin: 0 0 12px; }
+  dialog .main { width: 100%; margin-bottom: 8px; } dialog .plain { width: 100%; }
+  .sample { padding: 12px; border-radius: 10px; background: var(--bg); }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
   .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-  #mic { min-height: 56px; font-weight: 600; background: var(--accent); color: var(--on-accent); border-color: transparent; position: relative; overflow: hidden; }
-  #mic.on { background: var(--rec); }
   #level { height: 4px; border-radius: 2px; background: var(--rec); transform-origin: left; transform: scaleX(0); }
   .sr { position: absolute; width: 1px; height: 1px; opacity: 0; }
 </style>
 </head>
 <body>
-<header>
-  <h1>Голосовой ввод</h1>
-  <label><span class="sr">Язык</span><select id="lang"></select></label>
-</header>
-<div id="out" aria-live="polite"><span id="final"></span><span id="draft"></span></div>
-<div>
-  <div id="status" role="status"></div>
-  <progress id="bar" max="1" hidden></progress>
-  <div id="level"></div>
+<h1 class="sr">Голос и текст</h1>
+<div role="tablist" aria-label="Режим">
+  <button role="tab" id="tab-listen" aria-controls="listen" aria-selected="true">Распознавание</button>
+  <button role="tab" id="tab-speak" aria-controls="speak" aria-selected="false" tabindex="-1">Озвучка</button>
 </div>
-<button id="mic">Говорить</button>
-<div class="row">
-  <button id="copy">Копировать</button>
-  <label class="btn" id="fileBtn">Из файла<input id="file" class="sr" type="file" accept="audio/*,video/*"></label>
-  <button id="clear">Очистить</button>
-</div>
+
+<section role="tabpanel" id="listen" aria-labelledby="tab-listen">
+  <div class="bar"><label>Язык речи<select id="lang"></select></label></div>
+  <div class="opts">
+    <label class="check"><input type="checkbox" id="onlyMe">Только мой голос</label>
+    <label class="check"><input type="checkbox" id="denoise">Шумодав</label>
+    <button class="link" id="reenroll" hidden>Изменить образец</button>
+  </div>
+  <div id="out" aria-live="polite"><span id="final"></span><span id="draft"></span></div>
+  <div>
+    <div id="status" class="status" role="status"></div>
+    <progress id="bar" max="1" hidden></progress>
+    <div id="level"></div>
+  </div>
+  <button id="mic" class="main">Говорить</button>
+  <div class="row">
+    <button id="copy">Копировать</button>
+    <label class="btn" id="fileBtn">Из файла<input id="file" class="sr" type="file" accept="audio/*,video/*"></label>
+    <button id="clear">Очистить</button>
+  </div>
+</section>
+
+<section role="tabpanel" id="speak" aria-labelledby="tab-speak" hidden>
+  <div class="bar">
+    <label>Язык<select id="ttsLang"><option value="ru">Русский</option><option value="en">English</option><option value="uz">Oʻzbekcha</option></select></label>
+    <label>Голос<select id="ttsVoice"></select></label>
+    <label id="mannerBox" hidden>Интонация<select id="ttsManner">
+      <option value="neutral">Обычная</option><option value="warm">Тёплая</option><option value="cheerful">Весёлая</option>
+      <option value="empathetic">Сочувствующая</option><option value="calm">Спокойная</option><option value="serious">Серьёзная</option></select></label>
+  </div>
+  <textarea id="ttsText" aria-label="Текст для озвучки" placeholder="Введите или вставьте текст"></textarea>
+  <label id="speedBox" class="status">Скорость: <span id="speedValue">1,05</span><input type="range" id="ttsSpeed" min="0.8" max="1.5" step="0.05" value="1.05"></label>
+  <div>
+    <div id="ttsStatus" class="status" role="status"></div>
+    <progress id="ttsBar" max="1" hidden></progress>
+  </div>
+  <button id="say" class="main">Озвучить</button>
+  <div class="two">
+    <button id="fromListen">Взять распознанное</button>
+    <button id="wav" disabled>Скачать WAV</button>
+  </div>
+</section>
+
+<dialog id="enroll" aria-labelledby="enrollTitle">
+  <h2 id="enrollTitle">Образец вашего голоса</h2>
+  <p>Нажмите «Записать» и 10 секунд читайте вслух своим обычным голосом. Лучше в тишине и на тот же микрофон.</p>
+  <p class="sample">Сегодня хороший день, чтобы попробовать что-то новое. Я говорю спокойно, в обычном темпе, как в разговоре с друзьями. Этот текст нужен, чтобы страница научилась узнавать мой голос.</p>
+  <div id="enrollStatus" class="status" role="status"></div>
+  <progress id="enrollBar" max="1" hidden></progress>
+  <button id="enrollRec" class="main">Записать</button>
+  <button id="enrollDelete" class="plain" hidden>Удалить образец</button>
+  <button id="enrollClose" class="plain">Закрыть</button>
+  <p class="status">Отпечаток голоса хранится только в этом браузере.</p>
+</dialog>
 
 <!-- ===== Воркер: WebAssembly-движок. Получает звук 16 кГц mono Float32, отдаёт события ===== -->
 <script id="worker-src" type="text/plain">
@@ -231,7 +294,62 @@ async function decodeFile(file) {
   return (await off.startRendering()).getChannelData(0).slice();
 }
 
-// ===== Интерфейс =====
+// Помощник для воркеров из voice/: вызов -> ответ
+class WorkerCalls {
+  #w; #wait = new Map(); #id = 0; onProgress = () => {};
+  constructor(url) {
+    this.#w = new Worker(url, { type: "module" });
+    this.#w.onmessage = ({ data }) => {
+      if (data.progress) return this.onProgress(data.progress);
+      const w = this.#wait.get(data.id); this.#wait.delete(data.id);
+      data.error ? w?.reject(new Error(data.error)) : w?.resolve(data.result);
+    };
+    this.#w.onerror = () => { for (const w of this.#wait.values()) w.reject(new Error("не загрузился модуль обработки звука")); this.#wait.clear(); };
+  }
+  call(type, data = {}) {
+    return new Promise((resolve, reject) => { const id = ++this.#id; this.#wait.set(id, { resolve, reject }); this.#w.postMessage({ type, id, ...data }); });
+  }
+}
+// Запись звука для проверки голоса: хранит только то, что ещё не проверено
+class AudioLog {
+  #parts = []; #from = 0; #to = 0;
+  push(x) { this.#parts.push(x); this.#to += x.length; }
+  slice(a, b) {
+    a = Math.max(this.#from, Math.round(a)); b = Math.min(this.#to, Math.round(b));
+    const out = new Float32Array(Math.max(0, b - a));
+    let at = this.#from;
+    for (const p of this.#parts) {
+      const s = Math.max(a, at), e = Math.min(b, at + p.length);
+      if (s < e) out.set(p.subarray(s - at, e - at), s - a);
+      at += p.length;
+    }
+    return out;
+  }
+  forget(before) { while (this.#parts.length && this.#from + this.#parts[0].length < before) this.#from += this.#parts.shift().length; }
+}
+const cosine = (a, b) => { let s = 0, x = 0, y = 0; for (let i = 0; i < a.length; i++) { s += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; } return s / Math.sqrt(x * y || 1); };
+
+// «Только мой голос»: насколько похож голос (от -1 до 1). Свои слова пропадают: уменьшите. Проходят чужие: увеличьте
+const VOICE_THRESHOLD = 0.53, VOICE_THRESHOLD_SHORT = 0.33;  // второе: для фраз короче 1,3 секунды
+// Делит слова на куски до 3 с (по паузам), чтобы у каждого куска был один говорящий
+function byPhrase(words) {
+  const groups = [];
+  for (const w of words) {
+    const g = groups.at(-1), gap = g ? w.start - g.at(-1).end : 0;
+    if (g && gap < 0.45 && w.end - g[0].start < 3) g.push(w); else groups.push([w]);
+  }
+  for (let i = 0; i < groups.length; i++) {  // обрывки короче секунды присоединяются к ближайшему соседу
+    const g = groups[i], len = g.at(-1).end - g[0].start;
+    if (len >= 1 || groups.length === 1) continue;
+    const left = i ? g[0].start - groups[i - 1].at(-1).end : 9, right = i < groups.length - 1 ? groups[i + 1][0].start - g.at(-1).end : 9;
+    if (Math.min(left, right) > 0.9) continue;
+    if (left <= right) groups[i - 1].push(...g); else groups[i + 1].unshift(...g);
+    groups.splice(i--, 1);
+  }
+  return groups;
+}
+
+// ===== Интерфейс: распознавание =====
 // [код языка, файл модели, название]. Остальные языки: список MODELS в web/index.html репозитория
 const LANGS = [
   ["ru", "en-ru-uk", "Русский"], ["en", "en-ru-uk", "English"], ["uk", "en-ru-uk", "Українська"],
@@ -240,7 +358,16 @@ const LANGS = [
 ];
 const $ = id => document.getElementById(id);
 const asr = new TinyASR();
-let closeMic = null, heard = false;
+let closeMic = null, heard = false, denoising = null;
+const store = { get(k) { try { return JSON.parse(localStorage.getItem("voice." + k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem("voice." + k, JSON.stringify(v)); } catch {} } };
+let print = store.get("print");       // отпечаток голоса: 192 числа
+let gate = null, skipped = 0;         // журнал звука текущей записи, если включено «Только мой голос»
+let events = Promise.resolve();       // очередь событий: проверка голоса не должна менять порядок текста
+let filterWorker;
+function filter() {
+  if (location.protocol === "file:") throw new Error("шумодав, проверка голоса и озвучка работают только на сайте (http или https), а не из файла");
+  return filterWorker ??= new WorkerCalls("voice/filter-worker.js");
+}
 
 $("lang").append(...LANGS.map(([code, , name]) => new Option(name, code)));
 try { $("lang").value = localStorage.getItem("lang") || "ru"; } catch {}
@@ -249,7 +376,7 @@ $("lang").onchange = () => { try { localStorage.setItem("lang", $("lang").value)
 
 function status(text, err = false) { $("status").textContent = text; $("status").classList.toggle("err", err); }
 function busy(b) {
-  for (const id of ["mic", "lang", "file", "clear"]) $(id).disabled = b;
+  for (const id of ["mic", "lang", "file", "clear", "onlyMe", "denoise", "reenroll"]) $(id).disabled = b;
   $("fileBtn").classList.toggle("off", b);
   if (!b) $("bar").hidden = true;
 }
@@ -260,13 +387,27 @@ function render() {
 }
 function addFinal(text) { $("final").textContent = ($("final").textContent + text).replace(/^ /, "").replace(/\n /g, "\n"); }
 
-asr.onEvents = events => {
-  for (const e of events) {
-    if (e.type === "commit") { addFinal(join(e.words)); $("draft").textContent = ""; }
-    else if (e.type === "partial") $("draft").textContent = join([...e.open, ...e.tail]);
+async function isMe(words, log) {
+  const a = words[0].start, b = words.at(-1).end, pad = Math.max(0.1, (1.2 - (b - a)) / 2), from = a - pad, to = b + pad;
+  const v = await filter().call("embed", { pcm: log.slice(from * 16000, to * 16000) });
+  return !!v && cosine(v, print) >= (b - a >= 1.3 ? VOICE_THRESHOLD : VOICE_THRESHOLD_SHORT);
+}
+async function handleEvents(list, log) {
+  for (const e of list) {
+    if (e.type === "commit" && e.words.length) {
+      let words = e.words;
+      if (log) {
+        words = [];
+        for (const g of byPhrase(e.words)) if (await isMe(g, log)) words.push(...g); else skipped++;
+        log.forget((e.words.at(-1).end - 1) * 16000);
+      }
+      if (words.length) addFinal(join(words));
+      $("draft").textContent = "";
+    } else if (e.type === "partial") $("draft").textContent = join([...e.open, ...e.tail]);
   }
   render();
-};
+}
+asr.onEvents = list => { const log = gate; events = events.then(() => handleEvents(list, log)).catch(e => asr.onError(e.message)); };
 asr.onProgress = p => { $("bar").hidden = false; $("bar").value = p; };
 asr.onError = text => { closeMic?.(); micOff(); busy(false); status("Ошибка: " + text, true); };
 
@@ -276,9 +417,19 @@ async function prepare() {
   status("Загружаю модель (около 35 МБ, только в первый раз)…");
   await asr.load(model);
   $("bar").hidden = true;
+  gate = null; skipped = 0;
+  if ($("denoise").checked) { status("Загружаю шумодав…"); await filter().call("loadDenoise"); await filter().call("resetDenoise"); }
+  if ($("onlyMe").checked) { await loadSpeaker(); gate = new AudioLog(); }
   if ($("final").textContent) addFinal("\n");  // новая запись с новой строки
   return code;
 }
+async function loadSpeaker() {
+  status("Загружаю проверку голоса (около 32 МБ, только в первый раз)…");
+  filter().onProgress = p => { $("bar").hidden = false; $("bar").value = p; };
+  await filter().call("loadSpeaker");
+  $("bar").hidden = true;
+}
+const skippedText = () => skipped ? ` Пропущено чужих фраз: ${skipped}.` : "";
 async function run(task) {  // общая обёртка: блокировка кнопок и показ ошибок
   busy(true);
   try { await task(); }
@@ -289,35 +440,42 @@ async function run(task) {  // общая обёртка: блокировка �
 $("mic").onclick = () => run(async () => {
   if (closeMic) {
     closeMic(); micOff(); status("Заканчиваю…");
-    await asr.stop();
+    if (denoising) { await denoising; denoising = null; }
+    await asr.stop(); await events;
     $("draft").textContent = ""; render();
-    status(heard ? "Готово." : "Микрофон не передал звук. Проверьте, тот ли микрофон выбран.", !heard);
+    status(heard ? "Готово." + skippedText() : "Микрофон не передал звук. Проверьте, тот ли микрофон выбран.", !heard);
     return;
   }
   const code = await prepare();
   await asr.start(code);
   heard = false;
+  const useDenoise = $("denoise").checked;
+  denoising = useDenoise ? Promise.resolve() : null;
   closeMic = await openMic(pcm => {
     if (!closeMic) return;
     let peak = 0; for (const v of pcm) peak = Math.max(peak, Math.abs(v));
     if (peak > 0.001) heard = true;
     $("level").style.transform = `scaleX(${Math.min(1, Math.sqrt(peak))})`;
-    asr.push(pcm);
+    gate?.push(pcm.slice());  // голос сверяем по исходному звуку: после шумодава сходство ниже
+    if (useDenoise) denoising = Promise.all([denoising, filter().call("denoise", { pcm }).then(x => { if (x.length) asr.push(x); })]);
+    else asr.push(pcm);
   });
   $("mic").textContent = "Стоп"; $("mic").classList.add("on");
   status("Слушаю. Серый текст ещё может измениться.");
-}).then(() => { $("lang").disabled = !!closeMic; $("file").disabled = !!closeMic; $("fileBtn").classList.toggle("off", !!closeMic); });
+}).then(() => { for (const id of ["lang", "file", "onlyMe", "denoise", "reenroll"]) $(id).disabled = !!closeMic; $("fileBtn").classList.toggle("off", !!closeMic); });
 
 $("file").onchange = () => {
   const f = $("file").files[0]; $("file").value = "";
   if (f) run(async () => {
     const code = await prepare();
     status("Читаю файл…");
-    const pcm = await decodeFile(f).catch(() => { throw new Error("браузер не смог прочитать этот файл"); });
+    let pcm = await decodeFile(f).catch(() => { throw new Error("браузер не смог прочитать этот файл"); });
     const sec = pcm.length / 16000, t = performance.now();
+    gate?.push(pcm.slice());
+    if ($("denoise").checked) { status("Убираю шум…"); pcm = await filter().call("denoise", { pcm }); }
     status("Распознаю…");
-    await asr.file(pcm, code);
-    status(`Готово: ${sec.toFixed(0)} с записи за ${((performance.now() - t) / 1000).toFixed(1)} с.`);
+    await asr.file(pcm, code); await events;
+    status(`Готово: ${sec.toFixed(0)} с записи за ${((performance.now() - t) / 1000).toFixed(1)} с.` + skippedText());
   });
 };
 $("clear").onclick = () => { $("final").textContent = $("draft").textContent = ""; render(); };
@@ -327,6 +485,136 @@ $("copy").onclick = async () => {
   try { await navigator.clipboard.writeText(text); status("Скопировано."); }
   catch { getSelection().selectAllChildren($("out")); status("Текст выделен, скопируйте его вручную."); }
 };
+
+// ===== Образец голоса =====
+$("denoise").checked = !!store.get("denoise");
+$("onlyMe").checked = !!store.get("onlyMe") && !!print;
+$("denoise").onchange = () => { store.set("denoise", $("denoise").checked); if ($("denoise").checked) status("Включайте при сильном шуме: в тишине распознавание точнее без него."); };
+function syncPrint() { $("reenroll").hidden = !print; $("enrollDelete").hidden = !print; store.set("onlyMe", $("onlyMe").checked); }
+function openEnroll() { $("enrollStatus").textContent = ""; $("enrollBar").hidden = true; $("enroll").showModal(); }
+$("onlyMe").onchange = () => { if ($("onlyMe").checked && !print) openEnroll(); syncPrint(); };
+$("reenroll").onclick = openEnroll;
+$("enrollClose").onclick = () => $("enroll").close();
+$("enroll").oncancel = e => { if ($("enrollRec").disabled) e.preventDefault(); };
+$("enroll").onclose = () => { if (!print) $("onlyMe").checked = false; syncPrint(); };
+$("enrollDelete").onclick = () => { print = null; store.set("print", null); $("enroll").close(); status("Образец голоса удалён."); };
+$("enrollRec").onclick = async () => {
+  const say = t => { $("enrollStatus").textContent = t; }, bar = $("enrollBar"), SEC = 10;
+  for (const id of ["enrollRec", "enrollClose", "enrollDelete"]) $(id).disabled = true;
+  let close;
+  try {
+    say("Загружаю проверку голоса (около 32 МБ, только в первый раз)…");
+    filter().onProgress = p => { bar.hidden = false; bar.value = p; };
+    await filter().call("loadSpeaker");
+    const log = new AudioLog(); let n = 0, done;
+    const full = new Promise(r => done = r);
+    close = await openMic(x => { log.push(x); n += x.length; bar.value = n / 16000 / SEC; if (n >= SEC * 16000) done(); });
+    bar.hidden = false; bar.value = 0; say("Читайте вслух…");
+    await Promise.race([full, new Promise((_, no) => setTimeout(() => no(new Error("микрофон не передаёт звук")), (SEC + 5) * 1000))]);
+    close(); close = null; say("Проверяю…");
+    // только кадры с речью: по громкости относительно самых громких
+    const pcm = log.slice(0, n), H = 1600, rms = [];
+    for (let i = 0; i + H <= pcm.length; i += H) rms.push(Math.sqrt(pcm.subarray(i, i + H).reduce((s, v) => s + v * v, 0) / H));
+    const loud = [...rms].sort((a, b) => a - b)[Math.floor(rms.length * 0.9)], keep = rms.flatMap((v, i) => v > loud * 0.08 ? [i] : []);
+    if (loud < 0.003) throw new Error("слишком тихо, подойдите ближе к микрофону");
+    if (keep.length < 50) throw new Error("речи меньше 5 секунд, прочитайте текст без больших пауз");
+    const speech = new Float32Array(keep.length * H); keep.forEach((i, k) => speech.set(pcm.subarray(i * H, (i + 1) * H), k * H));
+    const half = speech.length >> 1;
+    const [all, a, b] = await Promise.all([speech, speech.slice(0, half), speech.slice(half)].map(x => filter().call("embed", { pcm: x })));
+    if (cosine(a, b) < 0.55) throw new Error("запись неоднородная: возможно, рядом шумно или говорит кто-то ещё");
+    print = all; store.set("print", print); $("onlyMe").checked = true; syncPrint();
+    $("enroll").close(); status("Образец сохранён. Чужие фразы не попадут в текст.");
+  } catch (e) { say(e.name === "NotAllowedError" ? "Нет доступа к микрофону: разрешите его в настройках браузера." : "Не получилось: " + e.message + "."); bar.hidden = true; }
+  finally { close?.(); for (const id of ["enrollRec", "enrollClose", "enrollDelete"]) $(id).disabled = false; }
+};
+syncPrint();
+
+// ===== Озвучка =====
+const VOICES = {
+  ru: [...["Женский", "Мужской"].flatMap((n, g) => [1, 2, 3, 4, 5].map(i => [g * 5 + i - 1, `${n} ${i}`]))],
+  uz: [["f1", "Женский"], ["m1", "Мужской"]],
+};
+VOICES.en = VOICES.ru;
+let tts = null, ttsEngine = null, ttsJob = 0, player = null, wavParts = [], wavRate = 0;
+function ttsStatus(t, err = false) { $("ttsStatus").textContent = t; $("ttsStatus").classList.toggle("err", err); }
+function syncTts() {
+  const l = $("ttsLang").value, uz = l === "uz";
+  $("ttsVoice").replaceChildren(...VOICES[l].map(([v, n]) => new Option(n, v)));
+  const saved = store.get("ttsVoice." + (uz ? "uz" : "ru")); if (saved != null) $("ttsVoice").value = saved;
+  if (!$("ttsVoice").value) $("ttsVoice").selectedIndex = 0;
+  $("mannerBox").hidden = !uz; $("speedBox").hidden = uz;
+}
+$("ttsLang").value = store.get("ttsLang") || "ru"; syncTts();
+$("ttsLang").onchange = () => { store.set("ttsLang", $("ttsLang").value); syncTts(); };
+$("ttsVoice").onchange = () => store.set("ttsVoice." + ($("ttsLang").value === "uz" ? "uz" : "ru"), $("ttsVoice").value);
+$("ttsSpeed").oninput = () => { $("speedValue").textContent = (+$("ttsSpeed").value).toFixed(2).replace(".", ","); };
+$("fromListen").onclick = () => { const t = $("final").textContent.trim(); if (t) $("ttsText").value = t; else ttsStatus("Во вкладке «Распознавание» пока нет текста."); };
+function ttsButton(on) { $("say").textContent = on ? "Стоп" : "Озвучить"; $("say").classList.toggle("on", on); for (const id of ["ttsLang", "ttsVoice", "ttsManner", "ttsSpeed"]) $(id).disabled = on; $("wav").disabled = on || !wavParts.length; }
+function stopSpeech() { ttsJob = 0; tts?.postMessage({ type: "stop" }); player?.close(); player = null; $("ttsBar").hidden = true; ttsButton(false); }
+$("say").onclick = async () => {
+  if (ttsJob) { stopSpeech(); ttsStatus("Остановлено."); return; }
+  const text = $("ttsText").value.trim();
+  if (!/[\p{L}\p{N}]/u.test(text)) return ttsStatus("Сначала введите текст.");
+  if (location.protocol === "file:") return ttsStatus("Озвучка работает только на сайте (http или https), а не из файла.", true);
+  const lang = $("ttsLang").value, engine = lang === "uz" ? "gapiring" : "supertonic", v = $("ttsVoice").value;
+  const job = ttsJob = Date.now(), t0 = performance.now();
+  wavParts = []; ttsButton(true);
+  const ctx = player = new AudioContext(); ctx.resume();  // создаётся в обработчике нажатия, иначе iPhone не даст звук
+  let at = 0, seconds = 0;
+  if (ttsEngine !== engine) { tts?.terminate(); tts = new Worker("voice/tts-worker.js", { type: "module" }); ttsEngine = engine; }  // в памяти одна модель
+  ttsStatus(engine === "gapiring" ? "Загружаю узбекскую модель (117 МБ, только в первый раз)…" : "Загружаю модель (145 МБ, только в первый раз)…");
+  const fail = msg => { stopSpeech(); tts?.terminate(); tts = null; ttsEngine = null; ttsStatus("Ошибка: " + msg, true); };
+  tts.onerror = () => fail("не загрузился модуль озвучки");
+  tts.onmessage = ({ data: m }) => {
+    if (m.progress) { if (ttsJob === job) { $("ttsBar").hidden = false; $("ttsBar").value = m.progress; } return; }
+    if (m.id !== ttsJob) return;
+    if (m.error) return fail(m.error);
+    if (m.started) { $("ttsBar").hidden = true; ttsStatus("Готовлю звук…"); }
+    if (m.pcm) {
+      wavParts.push(m.pcm); wavRate = m.rate; seconds += m.pcm.length / m.rate;
+      const buf = ctx.createBuffer(1, m.pcm.length, m.rate); buf.copyToChannel(m.pcm, 0);
+      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
+      at = Math.max(at, ctx.currentTime + 0.05); src.start(at); at += buf.duration;
+      ttsStatus("Говорю…");
+    }
+    if (m.done) {
+      const took = ((performance.now() - t0) / 1000).toFixed(1);
+      $("wav").disabled = false;
+      setTimeout(() => { if (ttsJob === job) { stopSpeech(); ttsStatus(`Готово: ${seconds.toFixed(1)} с речи, подготовлено за ${took} с.`); } }, Math.max(0, at - ctx.currentTime) * 1000 + 150);
+    }
+  };
+  tts.postMessage({ id: job, engine, text, options: { lang, voice: lang === "uz" ? v : +v, speed: +$("ttsSpeed").value, manner: $("ttsManner").value } });
+};
+$("wav").onclick = () => {
+  const n = wavParts.reduce((a, p) => a + p.length, 0), b = new DataView(new ArrayBuffer(44 + 2 * n));
+  const str = (o, t) => [...t].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0)));
+  str(0, "RIFF"); b.setUint32(4, 36 + 2 * n, true); str(8, "WAVEfmt "); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true);
+  b.setUint32(24, wavRate, true); b.setUint32(28, wavRate * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); str(36, "data"); b.setUint32(40, 2 * n, true);
+  let o = 44; for (const p of wavParts) for (const v of p) { b.setInt16(o, Math.max(-1, Math.min(1, v)) * 32767, true); o += 2; }
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([b], { type: "audio/wav" })); a.download = "speech.wav"; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+};
+
+// ===== Вкладки =====
+const TABS = ["listen", "speak"];
+function openTab(name, focus) {
+  for (const t of TABS) { const on = t === name, b = $("tab-" + t); b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; $(t).hidden = !on; if (on && focus) b.focus(); }
+  history.replaceState(null, "", "#" + name);
+}
+for (const t of TABS) {
+  $("tab-" + t).onclick = () => openTab(t);
+  $("tab-" + t).onkeydown = e => { if (e.key === "ArrowLeft" || e.key === "ArrowRight") openTab(TABS.find(x => x !== t), true); };
+}
+openTab(TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : "listen");
+
+// sw.js включает потоки WebAssembly (GitHub Pages сам не отдаёт нужные заголовки): озвучка заметно быстрее. Первый визит перезагрузит страницу один раз
+if (!self.crossOriginIsolated && isSecureContext && location.protocol !== "file:" && "serviceWorker" in navigator) {
+  navigator.serviceWorker.register("sw.js").then(() => navigator.serviceWorker.ready).then(() => {
+    let tried = true;
+    try { tried = sessionStorage.getItem("isolated") === "1"; sessionStorage.setItem("isolated", "1"); } catch {}
+    if (!tried) location.reload();
+  }).catch(e => console.warn("sw.js:", e));
+}
 </script>
 </body>
 </html>
