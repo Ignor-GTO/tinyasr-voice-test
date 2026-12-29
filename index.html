@@ -94,6 +94,8 @@
       <option value="empathetic">Сочувствующая</option><option value="calm">Спокойная</option><option value="serious">Серьёзная</option></select></label>
   </div>
   <textarea id="ttsText" aria-label="Текст для озвучки" placeholder="Введите или вставьте текст"></textarea>
+  <p id="ttsHint" class="status" style="margin:0">Ударение неверное? Поставьте + перед гласной: зам+ок.</p>
+  <label class="check" id="carefulBox"><input type="checkbox" id="ttsCareful">Тщательнее, но дольше</label>
   <label id="speedBox" class="status">Скорость: <span id="speedValue">1,05</span><input type="range" id="ttsSpeed" min="0.8" max="1.5" step="0.05" value="1.05"></label>
   <div>
     <div id="ttsStatus" class="status" role="status"></div>
@@ -366,7 +368,7 @@ let events = Promise.resolve();       // очередь событий: пров
 let filterWorker;
 function filter() {
   if (location.protocol === "file:") throw new Error("шумодав, проверка голоса и озвучка работают только на сайте (http или https), а не из файла");
-  return filterWorker ??= new WorkerCalls("voice/filter-worker.js");
+  return filterWorker ??= new WorkerCalls("voice/filter-worker.js?v=3");
 }
 
 $("lang").append(...LANGS.map(([code, , name]) => new Option(name, code)));
@@ -535,21 +537,56 @@ const VOICES = {
   uz: [["f1", "Женский"], ["m1", "Мужской"]],
 };
 VOICES.en = VOICES.ru;
-let tts = null, ttsEngine = null, ttsJob = 0, player = null, wavParts = [], wavRate = 0;
+let ttsGpu = false, tts = null, ttsEngine = null, ttsJob = 0, player = null, wavParts = [], wavRate = 0;
 function ttsStatus(t, err = false) { $("ttsStatus").textContent = t; $("ttsStatus").classList.toggle("err", err); }
 function syncTts() {
   const l = $("ttsLang").value, uz = l === "uz";
   $("ttsVoice").replaceChildren(...VOICES[l].map(([v, n]) => new Option(n, v)));
   const saved = store.get("ttsVoice." + (uz ? "uz" : "ru")); if (saved != null) $("ttsVoice").value = saved;
   if (!$("ttsVoice").value) $("ttsVoice").selectedIndex = 0;
-  $("mannerBox").hidden = !uz; $("speedBox").hidden = uz;
+  $("mannerBox").hidden = !uz; $("speedBox").hidden = uz; $("ttsHint").hidden = l !== "ru"; $("carefulBox").hidden = uz || ttsGpu;
+}
+// Озвучка в отдельном воркере; в памяти держится одна модель
+const useGpu = () => !store.get("gpuTrying");  // если в прошлый раз вкладка упала на видеокарте, больше её не трогаем
+function ttsWorker(engine) {
+  if (ttsEngine !== engine) { clearTimeout(gpuTimer); tts?.terminate(); tts = new Worker("voice/tts-worker.js?v=3", { type: "module" }); ttsEngine = engine; ttsGpu = false; tts.onmessage = onWarm; }
+  return tts;
+}
+let gpuGuard = false, gpuTimer = 0, lastTts = null;
+const GPU_LIMIT = 30000;
+function gpuStuck() {  // gpuTrying остаётся включённым, поэтому дальше считает процессор
+  gpuGuard = false;
+  const engine = ttsEngine, handler = tts.onmessage, onerror = tts.onerror;
+  tts.terminate(); ttsEngine = null; ttsWorker(engine); tts.onmessage = handler; tts.onerror = onerror;
+  if (lastTts.type === "warm" || lastTts.id === ttsJob) sendTts(lastTts);
+}
+function sendTts(msg) {
+  lastTts = msg;
+  const gpu = msg.engine === "supertonic" && (gpuGuard || useGpu());
+  if (gpu && !gpuGuard) { gpuGuard = true; store.set("gpuTrying", true); }
+  tts.postMessage({ ...msg, gpu });
+}
+function onReady(m) { clearTimeout(gpuTimer); if (gpuGuard) { gpuGuard = false; store.set("gpuTrying", false); } ttsGpu = m.gpu; $("carefulBox").hidden = $("ttsLang").value === "uz" || ttsGpu; }
+function onGpuStart() { clearTimeout(gpuTimer); gpuTimer = setTimeout(gpuStuck, GPU_LIMIT); }
+function onWarm({ data: m }) { if (m.gpuStart) onGpuStart(); if (m.ready) onReady(m); }
+addEventListener("pagehide", () => { if (gpuGuard && !gpuTimer) store.set("gpuTrying", false); });  // ушли ещё во время скачивания: это не падение
+// если модель уже скачана, готовим её заранее, как только открыта вкладка: к нажатию кнопки она будет в памяти
+async function warmTts() {
+  if ($("speak").hidden || ttsJob || location.protocol === "file:") return;
+  const engine = $("ttsLang").value === "uz" ? "gapiring" : "supertonic";
+  if (ttsEngine === engine) return;
+  const key = engine === "gapiring" ? "https://huggingface.co/islomov/gapi-uz-gapiring-v2/resolve/main/edge/mimi_decoder_int8.onnx" : new URL("voice/models/tts-vocoder-f16.onnx", location.href).href;
+  const hit = await (async () => (await caches.open("tinyasr")).match(key))().catch(() => null);
+  if (!hit || ttsJob || ttsEngine === engine) return;
+  ttsWorker(engine); sendTts({ type: "warm", engine });
 }
 $("ttsLang").value = store.get("ttsLang") || "ru"; syncTts();
-$("ttsLang").onchange = () => { store.set("ttsLang", $("ttsLang").value); syncTts(); };
+$("ttsCareful").checked = !!store.get("careful"); $("ttsCareful").onchange = () => store.set("careful", $("ttsCareful").checked);
+$("ttsLang").onchange = () => { store.set("ttsLang", $("ttsLang").value); syncTts(); warmTts(); };
 $("ttsVoice").onchange = () => store.set("ttsVoice." + ($("ttsLang").value === "uz" ? "uz" : "ru"), $("ttsVoice").value);
 $("ttsSpeed").oninput = () => { $("speedValue").textContent = (+$("ttsSpeed").value).toFixed(2).replace(".", ","); };
 $("fromListen").onclick = () => { const t = $("final").textContent.trim(); if (t) $("ttsText").value = t; else ttsStatus("Во вкладке «Распознавание» пока нет текста."); };
-function ttsButton(on) { $("say").textContent = on ? "Стоп" : "Озвучить"; $("say").classList.toggle("on", on); for (const id of ["ttsLang", "ttsVoice", "ttsManner", "ttsSpeed"]) $(id).disabled = on; $("wav").disabled = on || !wavParts.length; }
+function ttsButton(on) { $("say").textContent = on ? "Стоп" : "Озвучить"; $("say").classList.toggle("on", on); for (const id of ["ttsLang", "ttsVoice", "ttsManner", "ttsSpeed", "ttsCareful"]) $(id).disabled = on; $("wav").disabled = on || !wavParts.length; }
 // Проигрывает звук по мере готовности. Если он готовится медленнее, чем звучит, сначала копит запас,
 // чтобы речь не прерывалась на полуслове.
 class SmoothPlayer {
@@ -557,7 +594,7 @@ class SmoothPlayer {
   stalls = 0;
   constructor(ctx, speed) { this.#ctx = ctx; this.#perChar = 0.082 / speed; }  // секунд речи на символ, примерно
   begin() { this.#start = performance.now(); }
-  plan(chars) { this.#plan = chars; }
+  plan(chars) { this.#plan = chars; this.#start = performance.now(); }
   get total() { return Math.max(this.#made, (this.#plan || [0]).reduce((a, b) => a + b, 0) * this.#perChar); }
   get made() { return this.#made; }
   get playing() { return this.#playing; }
@@ -579,7 +616,7 @@ class SmoothPlayer {
     const next = this.#plan.length === 1 ? Array(40).fill(Math.max(0, this.total - this.#made) / 40) : this.#plan.slice(Math.ceil(this.#chunks / 2)).map(c => c * this.#perChar);
     let need = 0, sum = 0;
     for (const c of next) { need = Math.max(need, (sum + c) / rate - sum); sum += c; }
-    return have >= need * 1.2 + 0.2;
+    return have >= need * 1.35 + 0.3;
   }
   flush() {
     this.#playing = true;
@@ -600,12 +637,14 @@ $("say").onclick = async () => {
   wavParts = []; ttsButton(true);
   const ctx = player = new AudioContext(); ctx.resume();  // создаётся в обработчике нажатия, иначе iPhone не даст звук
   const smooth = window.ttsPlayer = new SmoothPlayer(ctx, lang === "uz" ? 1.15 : +$("ttsSpeed").value);
-  if (ttsEngine !== engine) { tts?.terminate(); tts = new Worker("voice/tts-worker.js?v=2", { type: "module" }); ttsEngine = engine; }  // в памяти одна модель
-  ttsStatus(engine === "gapiring" ? "Загружаю узбекскую модель (117 МБ, только в первый раз)…" : "Загружаю модель (160 МБ, только в первый раз)…");
+  ttsWorker(engine);
+  ttsStatus(engine === "gapiring" ? "Загружаю узбекскую модель (117 МБ, только в первый раз)…" : "Загружаю модель (до 200 МБ, только в первый раз)…");
   const fail = msg => { stopSpeech(); tts?.terminate(); tts = null; ttsEngine = null; ttsStatus("Ошибка: " + msg, true); };
   tts.onerror = () => fail("не загрузился модуль озвучки");
   tts.onmessage = ({ data: m }) => {
     if (m.progress) { if (ttsJob === job) { $("ttsBar").hidden = false; $("ttsBar").value = m.progress; } return; }
+    if (m.gpuStart) return onGpuStart();
+    if (m.ready) return onReady(m);
     if (m.id !== ttsJob) return;
     if (m.error) return fail(m.error);
     if (m.started) { $("ttsBar").hidden = true; smooth.begin(); ttsStatus("Готовлю звук…"); }
@@ -619,10 +658,10 @@ $("say").onclick = async () => {
       smooth.flush(); $("ttsBar").hidden = true; ttsStatus("Говорю…");
       const took = ((performance.now() - t0) / 1000).toFixed(1);
       $("wav").disabled = false;
-      setTimeout(() => { if (ttsJob === job) { stopSpeech(); ttsStatus(`Готово: ${smooth.made.toFixed(1)} с речи, подготовлено за ${took} с.${smooth.stalls ? ` Прерываний: ${smooth.stalls}.` : ""}`); } }, smooth.left * 1000 + 150);
+      setTimeout(() => { if (ttsJob === job) { stopSpeech(); ttsStatus(`Готово: ${smooth.made.toFixed(1)} с речи, подготовлено за ${took} с${ttsGpu ? " на видеокарте" : ""}.${smooth.stalls ? ` Прерываний: ${smooth.stalls}.` : ""}`); } }, smooth.left * 1000 + 150);
     }
   };
-  tts.postMessage({ id: job, engine, text, options: { lang, voice: lang === "uz" ? v : +v, speed: +$("ttsSpeed").value, manner: $("ttsManner").value } });
+  sendTts({ id: job, engine, text, options: { lang, voice: lang === "uz" ? v : +v, speed: +$("ttsSpeed").value, manner: $("ttsManner").value, careful: $("ttsCareful").checked } });
 };
 $("wav").onclick = () => {
   const n = wavParts.reduce((a, p) => a + p.length, 0), b = new DataView(new ArrayBuffer(44 + 2 * n));
@@ -639,6 +678,7 @@ const TABS = ["listen", "speak"];
 function openTab(name, focus) {
   for (const t of TABS) { const on = t === name, b = $("tab-" + t); b.setAttribute("aria-selected", on); b.tabIndex = on ? 0 : -1; $(t).hidden = !on; if (on && focus) b.focus(); }
   history.replaceState(null, "", "#" + name);
+  if (name === "speak") warmTts();
 }
 for (const t of TABS) {
   $("tab-" + t).onclick = () => openTab(t);

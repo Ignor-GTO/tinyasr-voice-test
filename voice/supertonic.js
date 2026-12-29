@@ -31,12 +31,33 @@ export function split(text, max = 300) {  // куски по предложен�
 
 export class Supertonic {
   // files: { duration, text, vector, vocoder, indexer, voices } — ArrayBuffer каждого файла
-  static async create(ort, files) {
-    const t = new Supertonic(), open = b => ort.InferenceSession.create(new Uint8Array(b), { executionProviders: ["wasm"] });
+  // gpu: два тяжёлых этапа считает видеокарта; check — эталонный ответ, с которым она сверяется перед работой.
+  // fast: распаковать веса заранее (на четверть быстрее, но нужно на 200 МБ больше памяти)
+  static async create(ort, files, { gpu = false, fast = false, check } = {}) {
+    const t = new Supertonic(), extra = gpu || fast ? { session: { disable_quant_qdq: "1" } } : {};
+    const open = (b, k) => ort.InferenceSession.create(new Uint8Array(b), { executionProviders: [gpu && (k === "vector" || k === "vocoder") ? "webgpu" : "wasm"], extra });
     t.ort = ort; t.indexer = new Int32Array(files.indexer); t.voices = files.voices;
-    for (const k of ["duration", "text", "vector", "vocoder"]) { t[k] = await open(files[k]); files[k] = null; }
+    for (const k of ["duration", "text", "vector", "vocoder"]) { t[k] = await open(files[k], k); if (!gpu) files[k] = null; }
+    if (gpu) { await t.#verify(new Float32Array(check)); for (const k in files) files[k] = null; }
     return t;
   }
+  // некоторые драйверы видеокарт считают с ошибками, и вместо речи выходит шум: сверяем ответ с эталоном
+  async #verify(want) {
+    const L = 6, T = 8, t = (d, s) => new this.ort.Tensor("float32", d, s), wave = n => Float32Array.from({ length: n }, (_, i) => Math.sin(i * 1.7) * 0.8), ones = n => new Float32Array(n).fill(1);
+    const a = await this.vector.run({ noisy_latent: t(wave(DIM * L), [1, DIM, L]), text_emb: t(wave(256 * T), [1, 256, T]), style_ttl: t(wave(12800), [1, 50, 256]), latent_mask: t(ones(L), [1, 1, L]), text_mask: t(ones(T), [1, 1, T]), current_step: t(ones(1), [1]), total_step: t(ones(1).fill(8), [1]) });
+    const b = await this.vocoder.run({ latent: t(wave(DIM * L), [1, DIM, L]) });
+    let at = 0;
+    for (const got of [a.denoised_latent.data, b.wav_tts.data]) {
+      let err = 0, all = 0;
+      for (const v of got) { err += (v - want[at]) ** 2; all += want[at++] ** 2; }
+      if (!(err / all < 1e-3)) throw new Error("видеокарта считает неточно");
+    }
+    const from = performance.now();
+    await this.speak("Добрый день, как ваши дела сегодня?", { steps: 4 });
+    await this.speak("Добрый день, как ваши дела сегодня?", { steps: 4 });
+    if (performance.now() - from > 6000) throw new Error("видеокарта слишком медленная");
+  }
+  async release() { for (const k of ["duration", "text", "vector", "vocoder"]) await this[k]?.release().catch(() => {}); }
   get rate() { return RATE; }
   #style(v) {  // voice.bin: 6 размеров int64, затем стили [10,50,256] и [10,8,16]
     const f = (off, dims) => { const n = dims[1] * dims[2]; return new this.ort.Tensor("float32", new Float32Array(this.voices, 48 + (off + v * n) * 4, n), dims); };

@@ -20,6 +20,10 @@ export async function download(url, onProgress = () => {}) {
 export function setupOrt(ort) {
   ort.env.wasm.wasmPaths = new URL("./", import.meta.url).href;
   // потоки доступны, только если страница изолирована (это делает sw.js)
-  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? threads() : 1;
 }
+const phone = /iPhone|iPad|Android|Mobile/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+// на компьютере половина логических ядер, но от 2 до 8; на телефоне до 4, медленные ядра только мешают
+const threads = () => { const n = navigator.hardwareConcurrency || 1; return phone ? Math.min(4, n) : Math.min(8, Math.max(Math.min(4, n), n >> 1)); };
+export const roomy = !phone || navigator.deviceMemory >= 8;
 export const model = name => new URL("./models/" + name, import.meta.url).href;

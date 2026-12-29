@@ -1,6 +1,6 @@
 // Шумодав (RNNoise) и отпечаток голоса (3D-Speaker CAM++). Работает отдельно, чтобы не тормозить страницу.
 import { fbank, Denoiser } from "./dsp.js";
-import { download, setupOrt, model } from "./download.js";
+import { download, setupOrt, model } from "./download.js?v=3";
 let rnnoise, denoiser, ort, speaker;
 const handlers = {
   async loadDenoise() { rnnoise ??= await (await import("./rnnoise.js")).Rnnoise.load(); },
