@@ -20,8 +20,9 @@ python3 -m http.server 8000
 
 ## Озвучка
 
-- Русский и английский: Supertonic 3 (int8, сборка sherpa-onnx), 10 голосов, 145 МБ.
+- Русский и английский: Supertonic 3, 10 голосов, 160 МБ. Веса сжаты скриптом `tools/compress_supertonic.py`, вычисления остаются во float32: по сравнению с готовой int8-сборкой вокодер отличается от оригинала на 55 дБ, а не на 6.
 - Узбекский: [Gapiring Edge v2](https://huggingface.co/islomov/gapi-uz-gapiring-v2), 2 голоса и интонации, 117 МБ, скачивается с Hugging Face. Кириллица переводится в латиницу, числа в слова (`voice/uz.js`).
+- Если устройство готовит речь медленнее, чем она звучит, страница сначала копит запас (`SmoothPlayer`).
 - Результат можно скачать в WAV.
 
 `sw.js` включает потоки WebAssembly, без них озвучка заметно медленнее.
@@ -36,7 +37,7 @@ python3 -m http.server 8000
 
 | Что | Где | Лицензия |
 |---|---|---|
-| Модель Supertonic 3, © Supertone Inc. | `voice/models/tts-*` | BigScience Open RAIL-M, есть ограничения на использование |
+| Модель Supertonic 3, © Supertone Inc., изменена: веса сжаты | `voice/models/tts-*` | BigScience Open RAIL-M, есть ограничения на использование |
 | Код Supertonic | `voice/supertonic.js` | MIT |
 | 3D-Speaker CAM++ | `voice/models/speaker.onnx` | Apache-2.0 |
 | RNNoise, rnnoise-wasm | `voice/rnnoise.js` | BSD-3-Clause, Apache-2.0 |

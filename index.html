@@ -550,6 +550,45 @@ $("ttsVoice").onchange = () => store.set("ttsVoice." + ($("ttsLang").value === "
 $("ttsSpeed").oninput = () => { $("speedValue").textContent = (+$("ttsSpeed").value).toFixed(2).replace(".", ","); };
 $("fromListen").onclick = () => { const t = $("final").textContent.trim(); if (t) $("ttsText").value = t; else ttsStatus("Во вкладке «Распознавание» пока нет текста."); };
 function ttsButton(on) { $("say").textContent = on ? "Стоп" : "Озвучить"; $("say").classList.toggle("on", on); for (const id of ["ttsLang", "ttsVoice", "ttsManner", "ttsSpeed"]) $(id).disabled = on; $("wav").disabled = on || !wavParts.length; }
+// Проигрывает звук по мере готовности. Если он готовится медленнее, чем звучит, сначала копит запас,
+// чтобы речь не прерывалась на полуслове.
+class SmoothPlayer {
+  #ctx; #queue = []; #playing = false; #at = 0; #made = 0; #start = performance.now(); #first = null; #plan = null; #chunks = 0; #perChar;
+  stalls = 0;
+  constructor(ctx, speed) { this.#ctx = ctx; this.#perChar = 0.082 / speed; }  // секунд речи на символ, примерно
+  begin() { this.#start = performance.now(); }
+  plan(chars) { this.#plan = chars; }
+  get total() { return Math.max(this.#made, (this.#plan || [0]).reduce((a, b) => a + b, 0) * this.#perChar); }
+  get made() { return this.#made; }
+  get playing() { return this.#playing; }
+  get left() { return Math.max(0, this.#at - this.#ctx.currentTime); }
+  push(pcm, rate) {
+    const buf = this.#ctx.createBuffer(1, pcm.length, rate); buf.copyToChannel(pcm, 0);
+    this.#made += buf.duration; this.#chunks++;
+    this.#first ??= { t: performance.now(), sec: this.#made };
+    if (this.#playing && this.#at < this.#ctx.currentTime) { this.#playing = false; this.stalls++; }  // не успели: копим заново
+    this.#queue.push(buf);
+    if (this.#playing || this.#enough()) this.flush();
+  }
+  #enough() {
+    const now = performance.now(), steady = this.#chunks > 4;
+    if (this.#plan.length === 1 && !steady) return false;
+    const rate = steady ? (this.#made - this.#first.sec) / ((now - this.#first.t) / 1000) : this.#made / ((now - this.#start) / 1000);  // секунд речи за секунду
+    const have = this.#queue.reduce((a, b) => a + b.duration, 0);
+    // ближайшие куски: каждый должен успеть приготовиться до того, как доиграет запас
+    const next = this.#plan.length === 1 ? Array(40).fill(Math.max(0, this.total - this.#made) / 40) : this.#plan.slice(Math.ceil(this.#chunks / 2)).map(c => c * this.#perChar);
+    let need = 0, sum = 0;
+    for (const c of next) { need = Math.max(need, (sum + c) / rate - sum); sum += c; }
+    return have >= need * 1.2 + 0.2;
+  }
+  flush() {
+    this.#playing = true;
+    for (const buf of this.#queue.splice(0)) {
+      const src = this.#ctx.createBufferSource(); src.buffer = buf; src.connect(this.#ctx.destination);
+      this.#at = Math.max(this.#at, this.#ctx.currentTime + 0.05); src.start(this.#at); this.#at += buf.duration;
+    }
+  }
+}
 function stopSpeech() { ttsJob = 0; tts?.postMessage({ type: "stop" }); player?.close(); player = null; $("ttsBar").hidden = true; ttsButton(false); }
 $("say").onclick = async () => {
   if (ttsJob) { stopSpeech(); ttsStatus("Остановлено."); return; }
@@ -560,27 +599,27 @@ $("say").onclick = async () => {
   const job = ttsJob = Date.now(), t0 = performance.now();
   wavParts = []; ttsButton(true);
   const ctx = player = new AudioContext(); ctx.resume();  // создаётся в обработчике нажатия, иначе iPhone не даст звук
-  let at = 0, seconds = 0;
-  if (ttsEngine !== engine) { tts?.terminate(); tts = new Worker("voice/tts-worker.js", { type: "module" }); ttsEngine = engine; }  // в памяти одна модель
-  ttsStatus(engine === "gapiring" ? "Загружаю узбекскую модель (117 МБ, только в первый раз)…" : "Загружаю модель (145 МБ, только в первый раз)…");
+  const smooth = window.ttsPlayer = new SmoothPlayer(ctx, lang === "uz" ? 1.15 : +$("ttsSpeed").value);
+  if (ttsEngine !== engine) { tts?.terminate(); tts = new Worker("voice/tts-worker.js?v=2", { type: "module" }); ttsEngine = engine; }  // в памяти одна модель
+  ttsStatus(engine === "gapiring" ? "Загружаю узбекскую модель (117 МБ, только в первый раз)…" : "Загружаю модель (160 МБ, только в первый раз)…");
   const fail = msg => { stopSpeech(); tts?.terminate(); tts = null; ttsEngine = null; ttsStatus("Ошибка: " + msg, true); };
   tts.onerror = () => fail("не загрузился модуль озвучки");
   tts.onmessage = ({ data: m }) => {
     if (m.progress) { if (ttsJob === job) { $("ttsBar").hidden = false; $("ttsBar").value = m.progress; } return; }
     if (m.id !== ttsJob) return;
     if (m.error) return fail(m.error);
-    if (m.started) { $("ttsBar").hidden = true; ttsStatus("Готовлю звук…"); }
+    if (m.started) { $("ttsBar").hidden = true; smooth.begin(); ttsStatus("Готовлю звук…"); }
+    if (m.plan) smooth.plan(m.plan);
     if (m.pcm) {
-      wavParts.push(m.pcm); wavRate = m.rate; seconds += m.pcm.length / m.rate;
-      const buf = ctx.createBuffer(1, m.pcm.length, m.rate); buf.copyToChannel(m.pcm, 0);
-      const src = ctx.createBufferSource(); src.buffer = buf; src.connect(ctx.destination);
-      at = Math.max(at, ctx.currentTime + 0.05); src.start(at); at += buf.duration;
-      ttsStatus("Говорю…");
+      wavParts.push(m.pcm); wavRate = m.rate; smooth.push(m.pcm, m.rate);
+      $("ttsBar").hidden = smooth.playing; $("ttsBar").value = smooth.made / smooth.total;
+      ttsStatus(smooth.playing ? "Говорю…" : "Готовлю звук, чтобы речь не прерывалась…");
     }
     if (m.done) {
+      smooth.flush(); $("ttsBar").hidden = true; ttsStatus("Говорю…");
       const took = ((performance.now() - t0) / 1000).toFixed(1);
       $("wav").disabled = false;
-      setTimeout(() => { if (ttsJob === job) { stopSpeech(); ttsStatus(`Готово: ${seconds.toFixed(1)} с речи, подготовлено за ${took} с.`); } }, Math.max(0, at - ctx.currentTime) * 1000 + 150);
+      setTimeout(() => { if (ttsJob === job) { stopSpeech(); ttsStatus(`Готово: ${smooth.made.toFixed(1)} с речи, подготовлено за ${took} с.${smooth.stalls ? ` Прерываний: ${smooth.stalls}.` : ""}`); } }, smooth.left * 1000 + 150);
     }
   };
   tts.postMessage({ id: job, engine, text, options: { lang, voice: lang === "uz" ? v : +v, speed: +$("ttsSpeed").value, manner: $("ttsManner").value } });
