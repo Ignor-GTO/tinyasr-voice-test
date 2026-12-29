@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<!--
+  Голосовой ввод на TinyASR (https://github.com/dkaraush/tinyasr).
+  Обвязка WebAssembly и захват микрофона основаны на демо из этого репозитория.
+  Лицензия: GPL-3.0-or-later, как у библиотеки и моделей.
+-->
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Голосовой ввод</title>
+<style>
+  :root { color-scheme: light dark;
+    --bg: light-dark(#f4f6f5, #121615); --card: light-dark(#fff, #1b2120); --text: light-dark(#17201e, #e6ecea);
+    --dim: light-dark(#5c6965, #93a19d); --line: light-dark(#d9e0dd, #2d3533); --accent: light-dark(#0b6e5b, #4fc3a8);
+    --on-accent: light-dark(#fff, #06231c); --rec: light-dark(#c0322b, #ff7a70); }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; gap: 12px; max-width: 720px; margin-inline: auto;
+    padding: 16px 16px calc(16px + env(safe-area-inset-bottom)); background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  h1 { font-size: 20px; margin: 0; }
+  select, button, .btn { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 10px; min-height: 44px; padding: 8px 14px; cursor: pointer; }
+  .btn { display: inline-flex; align-items: center; justify-content: center; }
+  button:disabled, select:disabled, .off { opacity: .5; pointer-events: none; }
+  :focus-visible, .btn:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #out { flex: 1; min-height: 240px; overflow-y: auto; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; font-size: 18px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #out:not(.has)::before { content: "Нажмите «Говорить», и текст появится здесь."; color: var(--dim); }
+  #draft { color: var(--dim); }
+  #status { min-height: 24px; color: var(--dim); font-size: 14px; }
+  #status.err { color: var(--rec); }
+  progress { width: 100%; height: 6px; accent-color: var(--accent); }
+  .row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  #mic { min-height: 56px; font-weight: 600; background: var(--accent); color: var(--on-accent); border-color: transparent; position: relative; overflow: hidden; }
+  #mic.on { background: var(--rec); }
+  #level { height: 4px; border-radius: 2px; background: var(--rec); transform-origin: left; transform: scaleX(0); }
+  .sr { position: absolute; width: 1px; height: 1px; opacity: 0; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Голосовой ввод</h1>
+  <label><span class="sr">Язык</span><select id="lang"></select></label>
+</header>
+<div id="out" aria-live="polite"><span id="final"></span><span id="draft"></span></div>
+<div>
+  <div id="status" role="status"></div>
+  <progress id="bar" max="1" hidden></progress>
+  <div id="level"></div>
+</div>
+<button id="mic">Говорить</button>
+<div class="row">
+  <button id="copy">Копировать</button>
+  <label class="btn" id="fileBtn">Из файла<input id="file" class="sr" type="file" accept="audio/*,video/*"></label>
+  <button id="clear">Очистить</button>
+</div>
+
+<!-- ===== Воркер: WebAssembly-движок. Получает звук 16 кГц mono Float32, отдаёт события ===== -->
+<script id="worker-src" type="text/plain">
+let x, vad, model = 0, session = 0;
+const BEAM = 1;  // 1: быстрее; 4: чуть точнее, но медленнее
+const mem = () => new Uint8Array(x.memory.buffer);
+function str(p) { if (!p) return null; const m = mem(); let e = p; while (m[e]) e++; return new TextDecoder().decode(m.slice(p, e)); }
+function put(b) { const p = x.tinyasr_alloc(b.length); mem().set(b, p); return p; }
+function withPcm(a, f) {
+  const p = x.tinyasr_alloc(a.length * 4);
+  new Float32Array(x.memory.buffer, p, a.length).set(a);
+  try { return f(p, a.length); } finally { x.tinyasr_dealloc(p, a.length * 4); }
+}
+// вызывает f(буферОшибки, размер); нулевой результат превращает в исключение с текстом библиотеки
+function checked(f) {
+  const err = put(new Uint8Array(512)), r = f(err, 512), msg = str(err);
+  x.tinyasr_dealloc(err, 512);
+  if (!r) throw new Error(msg || "ошибка TinyASR");
+  return r;
+}
+function withLang(lang, f) {
+  const b = new TextEncoder().encode(lang + "\0"), p = put(b);
+  try { return f(p); } finally { x.tinyasr_dealloc(p, b.length); }
+}
+const handlers = {
+  init({ wasm, vad: v }) {
+    x = new WebAssembly.Instance(new WebAssembly.Module(wasm), { env: { now: () => performance.now() / 1000 } }).exports;
+    vad = new Uint8Array(v);
+  },
+  model({ buf }) {
+    if (model) { x.tinyasr_free(model); model = 0; }  // в памяти только одна модель
+    const b = new Uint8Array(buf), a = put(b), v = put(vad);
+    try { model = checked((e, n) => x.tinyasr_load(a, b.length, v, vad.length, e, n)); }
+    finally { x.tinyasr_dealloc(a, b.length); x.tinyasr_dealloc(v, vad.length); }
+  },
+  start({ lang }) {
+    if (session) x.tinyasr_session_free(session);
+    session = 0;
+    session = withLang(lang, l => checked((e, n) => x.tinyasr_session_new(model, l, x.tinyasr_clock(), BEAM, 0, e, n)));
+  },
+  audio({ pcm }) {
+    if (session) emit(JSON.parse(str(withPcm(pcm, (p, n) => x.tinyasr_session_push(session, p, n)))));
+  },
+  stop() {
+    if (!session) return;
+    emit(JSON.parse(str(x.tinyasr_session_finish(session))));
+    x.tinyasr_session_free(session); session = 0;
+  },
+  file({ pcm, lang }) {
+    const f = withLang(lang, l => checked((e, n) => x.tinyasr_file_new(model, l, BEAM, e, n)));
+    const drain = () => { for (let r; (r = x.tinyasr_file_next(f));) emit([{ type: "commit", words: JSON.parse(str(r)) }]); };
+    try {
+      for (let i = 0; i < pcm.length; i += 80000) {
+        withPcm(pcm.subarray(i, i + 80000), (p, n) => x.tinyasr_file_push(f, p, n));
+        drain();
+        postMessage({ progress: Math.min(1, (i + 80000) / pcm.length) });
+      }
+      x.tinyasr_file_finish(f); drain();
+    } finally { x.tinyasr_file_free(f); }
+  },
+};
+const emit = events => { if (events && events.length) postMessage({ events }); };
+onmessage = ({ data }) => {
+  try { handlers[data.type](data); if (data.id) postMessage({ id: data.id }); }
+  catch (e) { postMessage({ id: data.id, error: String(e.message || e) }); }
+};
+</script>
+
+<script>
+// ===== Библиотечная часть: класс можно перенести в свой проект =====
+// Чтобы раздавать файлы со своего сервера, скопируйте туда папки web/ и models/ из репозитория и поменяйте BASE.
+const BASE = "https://raw.githubusercontent.com/dkaraush/tinyasr/39021c5372df3d311c9968583c60331e03ab097b/";
+
+class TinyASR {
+  #worker; #wait = new Map(); #id = 0; #file = null; #ready = null;
+  onEvents = () => {}; onProgress = () => {}; onError = () => {};
+
+  // name: имя файла модели, например "en-ru-uk"
+  async load(name) {
+    if (this.#file === name) return;
+    await (this.#ready ??= this.#init().catch(e => { this.#ready = null; throw e; }));
+    const buf = await gunzip(await download(`models/${name}.tzf.gz`, this.onProgress));
+    this.#file = null;
+    await this.#call({ type: "model", buf }, [buf]);
+    this.#file = name;
+  }
+  start(lang) { return this.#call({ type: "start", lang }); }
+  push(pcm) { this.#worker.postMessage({ type: "audio", pcm }, [pcm.buffer]); }
+  stop() { return this.#call({ type: "stop" }); }
+  file(pcm, lang) { return this.#call({ type: "file", pcm, lang }, [pcm.buffer]); }
+
+  async #init() {
+    const [wasm, vad] = await Promise.all([this.#wasm(), download("models/silero_vad.onnx.gz").then(gunzip)]);
+    const url = URL.createObjectURL(new Blob([document.getElementById("worker-src").textContent], { type: "text/javascript" }));
+    this.#worker = new Worker(url);
+    this.#worker.onmessage = ({ data }) => {
+      if (data.events) this.onEvents(data.events);
+      if (data.progress) this.onProgress(data.progress);
+      const w = this.#wait.get(data.id); this.#wait.delete(data.id);
+      if (data.error) w ? w.reject(new Error(data.error)) : this.onError(data.error);
+      else w?.resolve();
+    };
+    this.#worker.onerror = e => {
+      const err = new Error(e.message || "воркер остановился");
+      for (const w of this.#wait.values()) w.reject(err);
+      this.#wait.clear(); this.#ready = null; this.#file = null;
+      this.onError(err.message);
+    };
+    await this.#call({ type: "init", wasm, vad }, [wasm, vad]);
+  }
+  async #wasm() {  // сборка с relaxed SIMD быстрее, но есть не во всех браузерах
+    const fast = await download("web/tinyasr-relaxed.wasm").catch(() => null);
+    return fast && WebAssembly.validate(fast) ? fast : download("web/tinyasr.wasm");
+  }
+  #call(msg, transfer = []) {
+    return new Promise((resolve, reject) => {
+      const id = ++this.#id;
+      this.#wait.set(id, { resolve, reject });
+      this.#worker.postMessage({ ...msg, id }, transfer);
+    });
+  }
+}
+
+// скачивание с прогрессом; повторно берётся из кэша браузера, если он доступен
+async function download(path, onProgress = () => {}) {
+  const url = BASE + path;
+  const cache = await (async () => caches.open("tinyasr"))().catch(() => null);
+  const hit = await cache?.match(url).catch(() => null);
+  if (hit) return hit.arrayBuffer();
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`не скачался ${path} (${r.status})`);
+  const total = +r.headers.get("content-length"), parts = [];
+  let got = 0;
+  for (const rd = r.body.getReader();;) {
+    const { done, value } = await rd.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    if (total) onProgress(Math.min(1, got / total));
+  }
+  const blob = new Blob(parts);
+  await cache?.put(url, new Response(blob)).catch(() => {});  // нет места: работаем без кэша
+  return blob.arrayBuffer();
+}
+const gunzip = buf => new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+
+// Микрофон на родной частоте; ворклет переводит звук в 16 кГц mono и отдаёт кусками по 40 мс
+const WORKLET = `class P extends AudioWorkletProcessor{constructor(){super();this.r=sampleRate/16000;this.t=0;this.p=0;this.q=0;this.o=[]}
+process(i){const c=i[0][0];if(!c)return true;const r=this.r,n=c.length,x=new Float32Array(n);
+for(let j=0;j<n;j++){const a=j>0?c[j-1]:this.p,b=c[j],d=j+1<n?c[j+1]:c[j];x[j]=r>=2?(a+b+d)/3:b}
+let t=this.t;while(t<n-1){const k=Math.floor(t),f=t-k,a=k<0?this.q:x[k];this.o.push(a+(x[k+1]-a)*f);t+=r}
+this.t=t-n;this.p=c[n-1];this.q=x[n-1];
+if(this.o.length>=640){const o=Float32Array.from(this.o);this.o=[];this.port.postMessage(o,[o.buffer])}return true}}
+registerProcessor("p",P)`;
+async function openMic(onChunk) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new Error("микрофон доступен только по https или на localhost");
+  // модель обучена на необработанном звуке, поэтому фильтры браузера выключены
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  const ctx = new AudioContext();
+  const close = () => { stream.getTracks().forEach(t => t.stop()); ctx.close(); };
+  try {
+    // data:, а не blob: иначе ворклет не загрузится, когда страница открыта как файл
+    await ctx.audioWorklet.addModule("data:text/javascript," + encodeURIComponent(WORKLET));
+    const node = new AudioWorkletNode(ctx, "p");
+    node.port.onmessage = e => onChunk(e.data);
+    ctx.createMediaStreamSource(stream).connect(node);
+    if (ctx.state === "suspended") await ctx.resume();
+  } catch (e) { close(); throw e; }
+  return close;
+}
+async function decodeFile(file) {
+  const ctx = new OfflineAudioContext(1, 1, 16000);
+  const audio = await ctx.decodeAudioData(await file.arrayBuffer());
+  const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(audio.duration * 16000)), 16000);
+  const src = off.createBufferSource(); src.buffer = audio; src.connect(off.destination); src.start();
+  return (await off.startRendering()).getChannelData(0).slice();
+}
+
+// ===== Интерфейс =====
+// [код языка, файл модели, название]. Остальные языки: список MODELS в web/index.html репозитория
+const LANGS = [
+  ["ru", "en-ru-uk", "Русский"], ["en", "en-ru-uk", "English"], ["uk", "en-ru-uk", "Українська"],
+  ["uz-Latn", "uz", "Oʻzbekcha"], ["uz-Cyrl", "uz", "Ўзбекча"], ["be", "be", "Беларуская"],
+  ["kk", "kk-ky", "Қазақша"], ["tg", "tg", "Тоҷикӣ"], ["tr", "tr-az", "Türkçe"], ["de", "fr-de", "Deutsch"],
+];
+const $ = id => document.getElementById(id);
+const asr = new TinyASR();
+let closeMic = null, heard = false;
+
+$("lang").append(...LANGS.map(([code, , name]) => new Option(name, code)));
+try { $("lang").value = localStorage.getItem("lang") || "ru"; } catch {}
+if (!$("lang").value) $("lang").value = "ru";
+$("lang").onchange = () => { try { localStorage.setItem("lang", $("lang").value); } catch {} };
+
+function status(text, err = false) { $("status").textContent = text; $("status").classList.toggle("err", err); }
+function busy(b) {
+  for (const id of ["mic", "lang", "file", "clear"]) $(id).disabled = b;
+  $("fileBtn").classList.toggle("off", b);
+  if (!b) $("bar").hidden = true;
+}
+const join = words => words.map(w => (w.join || w.text.startsWith("\n") ? "" : " ") + w.text).join("");
+function render() {
+  $("out").classList.toggle("has", !!($("final").textContent || $("draft").textContent));
+  $("out").scrollTop = $("out").scrollHeight;
+}
+function addFinal(text) { $("final").textContent = ($("final").textContent + text).replace(/^ /, "").replace(/\n /g, "\n"); }
+
+asr.onEvents = events => {
+  for (const e of events) {
+    if (e.type === "commit") { addFinal(join(e.words)); $("draft").textContent = ""; }
+    else if (e.type === "partial") $("draft").textContent = join([...e.open, ...e.tail]);
+  }
+  render();
+};
+asr.onProgress = p => { $("bar").hidden = false; $("bar").value = p; };
+asr.onError = text => { closeMic?.(); micOff(); busy(false); status("Ошибка: " + text, true); };
+
+function micOff() { closeMic = null; $("mic").textContent = "Говорить"; $("mic").classList.remove("on"); $("level").style.transform = ""; }
+async function prepare() {
+  const [code, model] = LANGS.find(l => l[0] === $("lang").value);
+  status("Загружаю модель (около 35 МБ, только в первый раз)…");
+  await asr.load(model);
+  $("bar").hidden = true;
+  if ($("final").textContent) addFinal("\n");  // новая запись с новой строки
+  return code;
+}
+async function run(task) {  // общая обёртка: блокировка кнопок и показ ошибок
+  busy(true);
+  try { await task(); }
+  catch (e) { closeMic?.(); micOff(); status(e.name === "NotAllowedError" ? "Нет доступа к микрофону: разрешите его в настройках браузера." : "Ошибка: " + e.message, true); }
+  busy(false);
+}
+
+$("mic").onclick = () => run(async () => {
+  if (closeMic) {
+    closeMic(); micOff(); status("Заканчиваю…");
+    await asr.stop();
+    $("draft").textContent = ""; render();
+    status(heard ? "Готово." : "Микрофон не передал звук. Проверьте, тот ли микрофон выбран.", !heard);
+    return;
+  }
+  const code = await prepare();
+  await asr.start(code);
+  heard = false;
+  closeMic = await openMic(pcm => {
+    if (!closeMic) return;
+    let peak = 0; for (const v of pcm) peak = Math.max(peak, Math.abs(v));
+    if (peak > 0.001) heard = true;
+    $("level").style.transform = `scaleX(${Math.min(1, Math.sqrt(peak))})`;
+    asr.push(pcm);
+  });
+  $("mic").textContent = "Стоп"; $("mic").classList.add("on");
+  status("Слушаю. Серый текст ещё может измениться.");
+}).then(() => { $("lang").disabled = !!closeMic; $("file").disabled = !!closeMic; $("fileBtn").classList.toggle("off", !!closeMic); });
+
+$("file").onchange = () => {
+  const f = $("file").files[0]; $("file").value = "";
+  if (f) run(async () => {
+    const code = await prepare();
+    status("Читаю файл…");
+    const pcm = await decodeFile(f).catch(() => { throw new Error("браузер не смог прочитать этот файл"); });
+    const sec = pcm.length / 16000, t = performance.now();
+    status("Распознаю…");
+    await asr.file(pcm, code);
+    status(`Готово: ${sec.toFixed(0)} с записи за ${((performance.now() - t) / 1000).toFixed(1)} с.`);
+  });
+};
+$("clear").onclick = () => { $("final").textContent = $("draft").textContent = ""; render(); };
+$("copy").onclick = async () => {
+  const text = ($("final").textContent + $("draft").textContent).trim();
+  if (!text) return status("Пока нечего копировать.");
+  try { await navigator.clipboard.writeText(text); status("Скопировано."); }
+  catch { getSelection().selectAllChildren($("out")); status("Текст выделен, скопируйте его вручную."); }
+};
+</script>
+</body>
+</html>
