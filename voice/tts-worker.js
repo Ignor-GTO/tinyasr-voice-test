@@ -49,7 +49,7 @@ async function loadSupertonic(progress, allowGpu) {
   return {
     rate: tts.rate, gpu: onGpu,
     async *speak(text, o, plan) {
-      if (o.lang === "ru" && accents) text = await accents(text);
+      if (o.lang === "ru" && accents) { text = await accents(text); postMessage({ accents: text }); }
       const parts = [];  // по предложениям: чем короче куски, тем раньше начинается звук
       for (const p of split(text, 180).flatMap(p => p.split(/(?<=[.!?…])\s+/))) {
         if (parts.length && parts.at(-1).length < 35) parts[parts.length - 1] += " " + p; else parts.push(p);

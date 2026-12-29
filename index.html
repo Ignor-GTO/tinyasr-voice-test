@@ -94,7 +94,7 @@
       <option value="empathetic">Сочувствующая</option><option value="calm">Спокойная</option><option value="serious">Серьёзная</option></select></label>
   </div>
   <textarea id="ttsText" aria-label="Текст для озвучки" placeholder="Введите или вставьте текст"></textarea>
-  <p id="ttsHint" class="status" style="margin:0">Ударение неверное? Поставьте + перед гласной: зам+ок.</p>
+  <p id="ttsHint" class="status" style="margin:0; max-height:6em; overflow-y:auto">Ударение неверное? Поставьте + перед гласной: зам+ок.<span id="ttsAccents" style="display:block; color:var(--text)"></span></p>
   <label class="check" id="carefulBox"><input type="checkbox" id="ttsCareful">Тщательнее, но дольше</label>
   <label id="speedBox" class="status">Скорость: <span id="speedValue">1,05</span><input type="range" id="ttsSpeed" min="0.8" max="1.5" step="0.05" value="1.05"></label>
   <div>
@@ -549,7 +549,7 @@ function syncTts() {
 // Озвучка в отдельном воркере; в памяти держится одна модель
 const useGpu = () => !store.get("gpuTrying");  // если в прошлый раз вкладка упала на видеокарте, больше её не трогаем
 function ttsWorker(engine) {
-  if (ttsEngine !== engine) { clearTimeout(gpuTimer); tts?.terminate(); tts = new Worker("voice/tts-worker.js?v=3", { type: "module" }); ttsEngine = engine; ttsGpu = false; tts.onmessage = onWarm; }
+  if (ttsEngine !== engine) { clearTimeout(gpuTimer); tts?.terminate(); tts = new Worker("voice/tts-worker.js?v=4", { type: "module" }); ttsEngine = engine; ttsGpu = false; tts.onmessage = onWarm; }
   return tts;
 }
 let gpuGuard = false, gpuTimer = 0, lastTts = null;
@@ -634,7 +634,7 @@ $("say").onclick = async () => {
   if (location.protocol === "file:") return ttsStatus("Озвучка работает только на сайте (http или https), а не из файла.", true);
   const lang = $("ttsLang").value, engine = lang === "uz" ? "gapiring" : "supertonic", v = $("ttsVoice").value;
   const job = ttsJob = Date.now(), t0 = performance.now();
-  wavParts = []; ttsButton(true);
+  wavParts = []; ttsButton(true); $("ttsAccents").textContent = "";
   const ctx = player = new AudioContext(); ctx.resume();  // создаётся в обработчике нажатия, иначе iPhone не даст звук
   const smooth = window.ttsPlayer = new SmoothPlayer(ctx, lang === "uz" ? 1.15 : +$("ttsSpeed").value);
   ttsWorker(engine);
@@ -645,6 +645,7 @@ $("say").onclick = async () => {
     if (m.progress) { if (ttsJob === job) { $("ttsBar").hidden = false; $("ttsBar").value = m.progress; } return; }
     if (m.gpuStart) return onGpuStart();
     if (m.ready) return onReady(m);
+    if (m.accents) { if (ttsJob === job) $("ttsAccents").textContent = "Прочитано так: " + m.accents; return; }
     if (m.id !== ttsJob) return;
     if (m.error) return fail(m.error);
     if (m.started) { $("ttsBar").hidden = true; smooth.begin(); ttsStatus("Готовлю звук…"); }
